@@ -202,11 +202,16 @@ func (r *LoopsContactController) Reconcile(ctx context.Context, req ctrl.Request
 			recordLoopsUserID(contact)
 		}
 
+	// Deleted in Loops – any write would re-create a contact a person may have removed, so the deletion stands even
+	// when the Contact changes, as when a newsletter Contact gains its user.
+	case readyCond.Reason == LoopsContactMissingInLoopsReason:
+		log.Info("Loops reports the contact deleted; not writing it to Loops")
+
 	// Update – generation changed since we last processed the object, or the contact is held in Loops under a userId
 	// it no longer has: a Contact written before Loops used the Milo user ID, or a newsletter Contact its person has
-	// since signed up with. A contact Loops reports deleted is not moved, which would re-create it.
+	// since signed up with.
 	case readyCond.ObservedGeneration != contact.GetGeneration() || readyCond.Reason == LoopsContactNotUpdatedReason ||
-		(readyCond.Reason != LoopsContactMissingInLoopsReason && util.CurrentLoopsUserID(contact) != util.LoopsUserID(contact)):
+		util.CurrentLoopsUserID(contact) != util.LoopsUserID(contact):
 		log.Info("Contact updated")
 
 		err := r.upsertContact(ctx, contact)

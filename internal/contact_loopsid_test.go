@@ -83,14 +83,25 @@ func TestReconcile_ContactHeldUnderItsUIDMovesToTheUserID(t *testing.T) {
 	}
 }
 
-// A contact Loops reported deleted is not moved: an upsert would re-create a contact a person may have removed.
-func TestReconcile_ContactDeletedInLoopsIsNotMoved(t *testing.T) {
-	bodies, got := reconcileContactAgainstLoops(t, usersContact(1, "contact-uid", readyAtGeneration1(LoopsContactMissingInLoopsReason)))
-	if len(bodies) != 0 {
-		t.Fatalf("upserts went to userIds %v, want none", userIDs(bodies))
-	}
-	if id := util.RecordedLoopsUserID(got); id != "contact-uid" {
-		t.Errorf("recorded Loops userId %q, want it unchanged", id)
+// A contact Loops reported deleted gets no Loops write, which would re-create a contact a person may have removed:
+// not when it would move, and not when its spec changes, as when a newsletter Contact gains its user after the
+// deletion.
+func TestReconcile_ContactDeletedInLoopsIsNotWritten(t *testing.T) {
+	newsletterGainsItsUser := usersContact(2, "contact-uid", readyAtGeneration1(LoopsContactMissingInLoopsReason))
+	for name, contact := range map[string]*notificationv1.Contact{
+		"user's contact under its UID":                  usersContact(1, "contact-uid", readyAtGeneration1(LoopsContactMissingInLoopsReason)),
+		"newsletter contact gains its user":             newsletterGainsItsUser,
+		"newsletter contact gains its user (no record)": usersContact(2, "", readyAtGeneration1(LoopsContactMissingInLoopsReason)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			bodies, got := reconcileContactAgainstLoops(t, contact)
+			if len(bodies) != 0 {
+				t.Fatalf("upserts went to userIds %v, want none", userIDs(bodies))
+			}
+			if id, want := util.RecordedLoopsUserID(got), util.RecordedLoopsUserID(contact); id != want {
+				t.Errorf("recorded Loops userId %q, want it unchanged (%q)", id, want)
+			}
+		})
 	}
 }
 
