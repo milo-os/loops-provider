@@ -370,7 +370,10 @@ func (r *LoopsContactGroupMembershipController) addContactToMailingList(ctx cont
 		return fmt.Errorf("failed to get Loops mailing list ID: %w", err)
 	}
 
-	_, err = r.Loops.AddToMailingList(ctx, string(c.UID), mailingListId)
+	err = onLoopsContact(c, func(userID string) error {
+		_, err := r.Loops.AddToMailingList(ctx, userID, mailingListId)
+		return err
+	})
 	if err != nil {
 		log.Error(err, "Failed to add Loops contact to mailing list")
 		return fmt.Errorf("failed to add Loops contact to mailing list: %w", err)
@@ -389,13 +392,29 @@ func (f *loopsContactGroupMembershipFinalizer) removeContactFromMailingList(ctx 
 		return fmt.Errorf("failed to get Loops mailing list ID: %w", err)
 	}
 
-	_, err = f.Loops.RemoveFromMailingList(ctx, string(c.UID), mailingListId)
+	err = onLoopsContact(c, func(userID string) error {
+		_, err := f.Loops.RemoveFromMailingList(ctx, userID, mailingListId)
+		return err
+	})
 	if err != nil {
 		log.Error(err, "Failed to remove Loops contact from mailing list")
 		return fmt.Errorf("failed to remove Loops contact from mailing list: %w", err)
 	}
 
 	return nil
+}
+
+// onLoopsContact calls fn with each userId Loops may hold the contact under until Loops finds one. A contact moving
+// to a new userId is held under one of two, and Loops answers an update by userId alone for a contact it does not
+// hold as not found, so fn never creates a contact.
+func onLoopsContact(c *notificationmiloapiscomv1alpha1.Contact, fn func(userID string) error) error {
+	var err error
+	for _, userID := range util.LoopsUserIDs(c) {
+		if err = fn(userID); !loops.IsContactNotFound(err) {
+			return err
+		}
+	}
+	return err
 }
 
 func getMailingListId(cg *notificationmiloapiscomv1alpha1.ContactGroup) (string, error) {

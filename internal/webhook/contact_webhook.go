@@ -15,8 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// contactDeleted marks the Contact missing in Loops. The observed generation is the Contact's own, so the contact
-// controller, which upserts only for a contact never created or a new generation, leaves the condition alone.
+// contactDeleted marks the Contact missing in Loops. The contact controller writes nothing to Loops for a Contact
+// marked so, even when its spec changes, so the deletion stands.
 func (rc *receiver) contactDeleted(ctx context.Context, contact *notificationmiloapiscomv1alpha1.Contact, eventTime int64) Response {
 	at := eventTimeOf(eventTime)
 	condition := metav1.Condition{
