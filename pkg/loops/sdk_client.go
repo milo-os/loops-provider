@@ -8,10 +8,17 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 const (
 	defaultBaseURL = "https://app.loops.so/api/v1"
+
+	// DefaultRequestsPerSecond keeps the client under Loops' limit of 10 requests a second per team, with room for
+	// clock skew between Loops' window and ours. Without it a resync of every Contact, such as a restart, answers
+	// most of its calls with 429.
+	DefaultRequestsPerSecond = 8
 )
 
 // Client is the Loops API client.
@@ -19,6 +26,7 @@ type Client struct {
 	apiKey     string
 	baseURL    string
 	httpClient *http.Client
+	limiter    *rate.Limiter
 }
 
 // ClientOption defines a functional option for configuring the Client.
@@ -38,6 +46,14 @@ func WithHTTPClient(client *http.Client) ClientOption {
 	}
 }
 
+// WithRequestsPerSecond sets how many requests a second the client sends at most. Every request waits its turn,
+// so the limit holds across all the controllers that share the client.
+func WithRequestsPerSecond(rps float64) ClientOption {
+	return func(c *Client) {
+		c.limiter = rate.NewLimiter(rate.Limit(rps), 1)
+	}
+}
+
 // NewSDK creates a new Loops API client.
 func NewSDK(apiKey string, opts ...ClientOption) (*Client, error) {
 	if apiKey == "" {
@@ -48,6 +64,7 @@ func NewSDK(apiKey string, opts ...ClientOption) (*Client, error) {
 		apiKey:     apiKey,
 		baseURL:    defaultBaseURL,
 		httpClient: &http.Client{Timeout: 10 * time.Second},
+		limiter:    rate.NewLimiter(DefaultRequestsPerSecond, 1),
 	}
 
 	for _, opt := range opts {
@@ -94,6 +111,10 @@ func (c *Client) sendRequest(ctx context.Context, method, path string, body inte
 			return fmt.Errorf("failed to marshal request body: %w", err)
 		}
 		bodyReader = bytes.NewReader(data)
+	}
+
+	if err := c.limiter.Wait(ctx); err != nil {
+		return fmt.Errorf("waiting for the Loops rate limit: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("%s%s", c.baseURL, path), bodyReader)
