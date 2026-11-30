@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"go.miloapis.com/email-provider-loops/internal/util"
 	notificationmiloapiscomv1alpha1 "go.miloapis.com/milo/pkg/apis/notification/v1alpha1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,23 +25,27 @@ type fieldIndex struct {
 	extract client.IndexerFunc
 }
 
-// fieldIndexes are every index the handler reads. Loops names a contact by the userId the contact controller sends,
-// which is the Contact's UID, and a mailing list by the ID in its group's Loops provider entry. A membership and a
+// fieldIndexes are every index the handler reads. Loops names a contact by the userId the contact controller sends:
+// the Milo user ID for a User's Contact, else the Contact's UID, and during a move either one. It names a mailing list
+// by the ID in its group's Loops provider entry. A membership and a
 // Removal are found by their contact and group.
 var fieldIndexes = []fieldIndex{
-	{&notificationmiloapiscomv1alpha1.Contact{}, contactStatusProviderIDIndexKey, contactUID},
+	{&notificationmiloapiscomv1alpha1.Contact{}, contactStatusProviderIDIndexKey, contactLoopsUserIDs},
 	{&notificationmiloapiscomv1alpha1.ContactGroup{}, groupProviderIDIndexKey, groupLoopsListID},
 	{&notificationmiloapiscomv1alpha1.ContactGroupMembershipRemoval{}, groupMembershipRemovalIndexKey, removalTuple},
 	{&notificationmiloapiscomv1alpha1.ContactGroupMembership{}, groupMembershipIndexKey, membershipTuple},
 	{&notificationmiloapiscomv1alpha1.ContactGroupMembership{}, contactMembershipIndexKey, membershipContact},
 }
 
-func contactUID(rawObj client.Object) []string {
+func contactLoopsUserIDs(rawObj client.Object) []string {
 	contact := rawObj.(*notificationmiloapiscomv1alpha1.Contact)
-	if contact.UID == "" {
-		return nil
+	var ids []string
+	for _, id := range util.LoopsUserIDs(contact) {
+		if id != "" {
+			ids = append(ids, id)
+		}
 	}
-	return []string{string(contact.UID)}
+	return ids
 }
 
 func groupLoopsListID(rawObj client.Object) []string {

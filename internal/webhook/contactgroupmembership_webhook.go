@@ -193,7 +193,7 @@ func failed(ctx context.Context, err error, msg string) Response {
 	return InternalServerErrorResponse()
 }
 
-// getContactByProviderID retrieves a Contact by the userId Loops carries, which is the Contact's UID
+// getContactByProviderID retrieves a Contact by the userId Loops carries for it (see util.LoopsUserID)
 func getContactByProviderID(ctx context.Context, k8sClient client.Client, providerID string) (*notificationmiloapiscomv1alpha1.Contact, error) {
 	log := logf.FromContext(ctx)
 

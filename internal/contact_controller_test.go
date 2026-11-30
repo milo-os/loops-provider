@@ -36,8 +36,8 @@ func (u *upsertRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // reconcileContactAgainstLoops reconciles one Contact with the real SDK client, so the test reads the body as Loops
-// receives it.
-func reconcileContactAgainstLoops(t *testing.T, contact *notificationv1.Contact) []map[string]any {
+// receives it. It returns each upsert body and the Contact as reconciled.
+func reconcileContactAgainstLoops(t *testing.T, contact *notificationv1.Contact) ([]map[string]any, *notificationv1.Contact) {
 	t.Helper()
 	recorder := &upsertRecorder{}
 	server := httptest.NewServer(recorder)
@@ -63,7 +63,11 @@ func reconcileContactAgainstLoops(t *testing.T, contact *notificationv1.Contact)
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
 		t.Fatalf("reconcile failed: %v", err)
 	}
-	return recorder.bodies
+	got := &notificationv1.Contact{}
+	if err := c.Get(context.Background(), req.NamespacedName, got); err != nil {
+		t.Fatalf("failed to get contact: %v", err)
+	}
+	return recorder.bodies, got
 }
 
 func contactAtGeneration(generation int64, conditions ...metav1.Condition) *notificationv1.Contact {
@@ -94,7 +98,7 @@ func TestReconcile_UpsertNeverSendsSubscribed(t *testing.T) {
 	}
 	for name, contact := range cases {
 		t.Run(name, func(t *testing.T) {
-			bodies := reconcileContactAgainstLoops(t, contact)
+			bodies, _ := reconcileContactAgainstLoops(t, contact)
 			if len(bodies) != 1 {
 				t.Fatalf("expected one upsert, got %d", len(bodies))
 			}

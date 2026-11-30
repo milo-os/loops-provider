@@ -291,3 +291,46 @@ func TestReconcile_CreatedMembershipIsLeftAlone(t *testing.T) {
 		t.Fatalf("Reconcile() changed a created membership's condition: %+v", got)
 	}
 }
+
+// holdingLoops holds one contact, under heldAs: it adds that userId to a mailing list and answers any other as Loops
+// does a contact it does not hold.
+type holdingLoops struct {
+	recordingLoops
+	heldAs string
+}
+
+func (l *holdingLoops) AddToMailingList(ctx context.Context, userID, listID string) (*loops.APIResponse, error) {
+	_, _ = l.recordingLoops.AddToMailingList(ctx, userID, listID)
+	if userID != l.heldAs {
+		return nil, contactNotFound
+	}
+	return &loops.APIResponse{Success: true}, nil
+}
+
+// A contact moving from its UID to the user ID is held in Loops under one of the two, whichever its status records,
+// and the membership reaches it either way.
+func TestReconcile_MembershipReachesAContactMovingToTheUserID(t *testing.T) {
+	for name, heldAs := range map[string]string{
+		"not moved yet":           "contact-uid",
+		"moved, not recorded yet": "user-123",
+	} {
+		t.Run(name, func(t *testing.T) {
+			objs := loopsFixtures(&contactState{metav1.ConditionTrue, LoopsContactCreatedReason})
+			contact := objs[0].(*notificationv1.Contact)
+			contact.Spec.SubjectRef = &notificationv1.SubjectReference{APIGroup: "iam.miloapis.com", Kind: "User", Name: "user-123"}
+			contact.Status.Providers = []notificationv1.ContactProviderStatus{{Name: "Loops", ID: "contact-uid"}}
+			api := &holdingLoops{heldAs: heldAs}
+			r, c := newMembershipController(t, api, objs...)
+
+			if err := reconcileMembership(t, r); err != nil {
+				t.Fatalf("Reconcile() returned %v", err)
+			}
+			if got := loopsReady(t, c); got == nil || got.Status != metav1.ConditionTrue {
+				t.Fatalf("Reconcile() did not mark the membership created: %+v", got)
+			}
+			if added := api.snapshot(); added[len(added)-1] != heldAs+"/list-1" {
+				t.Errorf("Loops was asked for %v, want the last call to name %s", added, heldAs)
+			}
+		})
+	}
+}

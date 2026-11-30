@@ -199,16 +199,14 @@ func (r *LoopsContactController) Reconcile(ctx context.Context, req ctrl.Request
 				LastTransitionTime: metav1.Now(),
 				ObservedGeneration: contact.GetGeneration(),
 			})
-			contact.Status.Providers = []notificationmiloapiscomv1alpha1.ContactProviderStatus{
-				{
-					Name: "Loops",
-					ID:   string(contact.UID),
-				},
-			}
+			recordLoopsUserID(contact)
 		}
 
-	// Update – generation changed since we last processed the object
-	case readyCond.ObservedGeneration != contact.GetGeneration() || readyCond.Reason == LoopsContactNotUpdatedReason:
+	// Update – generation changed since we last processed the object, or the contact is held in Loops under a userId
+	// it no longer has: a Contact written before Loops used the Milo user ID, or a newsletter Contact its person has
+	// since signed up with. A contact Loops reports deleted is not moved, which would re-create it.
+	case readyCond.ObservedGeneration != contact.GetGeneration() || readyCond.Reason == LoopsContactNotUpdatedReason ||
+		(readyCond.Reason != LoopsContactMissingInLoopsReason && util.CurrentLoopsUserID(contact) != util.LoopsUserID(contact)):
 		log.Info("Contact updated")
 
 		err := r.upsertContact(ctx, contact)
@@ -227,6 +225,7 @@ func (r *LoopsContactController) Reconcile(ctx context.Context, req ctrl.Request
 
 		if err == nil {
 			log.Info("Loops contact updated")
+			recordLoopsUserID(contact)
 			meta.SetStatusCondition(&contact.Status.Conditions, metav1.Condition{
 				Type:               LoopsContactReadyCondition,
 				Status:             metav1.ConditionTrue,
@@ -293,34 +292,58 @@ func (r *LoopsContactController) upsertContact(ctx context.Context, contact *not
 
 	// Upsert the Loops contact. Subscribed is left out: Loops subscribes a new contact by default, and on an existing
 	// contact the field re-subscribes a person who unsubscribed in Loops.
-	_, err := r.Loops.UpsertContact(ctx, loops.ContactRequest{
+	request := loops.ContactRequest{
 		Email:     contact.Spec.Email,
-		UserID:    string(contact.UID),
 		FirstName: contact.Spec.GivenName,
 		LastName:  contact.Spec.FamilyName,
 		Source:    "email-provider-loops-k8s-controller",
-	})
-	if err != nil {
-		log.Error(err, "Failed to find Loops contact")
-		return fmt.Errorf("failed to find Loops contact: %w", err)
+	}
+
+	// Loops finds the contact to update by email or by userId. Moving it to a new userId takes two writes: the first,
+	// under the userId Loops holds, carries over an email that changed since; the second matches by that email and
+	// gives the contact its new userId, keeping its history and subscriptions.
+	current, want := util.CurrentLoopsUserID(contact), util.LoopsUserID(contact)
+	if current != want {
+		log.Info("Moving Loops contact to a new userId", "from", current, "to", want)
+		request.UserID = current
+		if _, err := r.Loops.UpsertContact(ctx, request); err != nil {
+			return fmt.Errorf("failed to update Loops contact before moving it to a new userId: %w", err)
+		}
+	}
+
+	request.UserID = want
+	if _, err := r.Loops.UpsertContact(ctx, request); err != nil {
+		log.Error(err, "Failed to upsert Loops contact")
+		return fmt.Errorf("failed to upsert Loops contact: %w", err)
 	}
 
 	return nil
+}
+
+// recordLoopsUserID records in the Contact's status the userId it was written to Loops under.
+func recordLoopsUserID(contact *notificationmiloapiscomv1alpha1.Contact) {
+	contact.Status.Providers = []notificationmiloapiscomv1alpha1.ContactProviderStatus{
+		{Name: util.LoopsProviderName, ID: util.LoopsUserID(contact)},
+	}
 }
 
 func (f *loopsContactFinalizer) DeleteContact(ctx context.Context, contact *notificationmiloapiscomv1alpha1.Contact) error {
 	log := logf.FromContext(ctx).WithValues("controller", "LoopsContactController", "trigger", contact.Name)
 	log.Info("Deleting Loops contact")
 
-	// Delete Loops contact
-	_, err := f.Loops.DeleteContact(ctx, string(contact.UID))
-	if err != nil {
+	// Delete the Loops contact under each userId it may have: a move to a new one can have reached Loops without
+	// being recorded.
+	for _, userID := range util.LoopsUserIDs(contact) {
+		_, err := f.Loops.DeleteContact(ctx, userID)
+		if err == nil {
+			return nil
+		}
 		if !loops.IsNotFound(err) {
 			log.Error(err, "Failed to delete Loops contact")
 			return fmt.Errorf("failed to delete Loops contact: %w", err)
 		}
-		log.Info("Loops contact not found, probably deleted already")
 	}
+	log.Info("Loops contact not found, probably deleted already")
 
 	return nil
 }
